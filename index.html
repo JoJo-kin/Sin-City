@@ -495,13 +495,16 @@ const detachSolids = (L) =>
 function setMap(n) {
   if (n === curMap) return;
   if (n === 1 && !map2.ready) buildMap2();
-  detachSolids(n === 1 ? baseSolids : map2.solids);
-  attachSolids(n === 1 ? map2.solids : baseSolids);
+  if (n === 2 && !map3.ready) buildMap3();
+  const sets = [baseSolids, map2.solids, map3.solids];
+  detachSolids(sets[curMap]);
+  attachSolids(sets[n]);
+  map3.g.visible = n === 2;
   baseSolids.forEach((s) => (s.m.visible = n === 0));
   map2.g.visible = n === 1;
   grid.visible = n === 0;
-  ground.material.color.setHex(n === 1 ? 0x2b2f33 : 0x4a7a4a);
-  Object.assign(lim, n === 1 ? MAP2.lim : { x0: -70, x1: 70, z0: -70, z1: 70 });
+  ground.material.color.setHex([0x4a7a4a, 0x2b2f33, 0x6b8a74][n]);
+  Object.assign(lim, [{ x0: -70, x1: 70, z0: -70, z1: 70 }, MAP2.lim, { x0: -15.6, x1: 15.6, z0: -27.6, z1: 27.6 }][n]);
   curMap = n;
 }
 // 位置 (x,z) が障害物から半径 r 以上離れているか
@@ -2005,6 +2008,7 @@ const BOSS_PUNCH_CROUCH = 0.8, // パンチ連打中の腰の落とし具合（0
 const BOSS_STAGES = [
   { name: "1周目ボス：フラッシュライト", hp: 120, sky: 0x1a2438 },
   { name: "2周目ボス：女性兵士（AK-74・銃剣）", hp: 80, sky: 0x3a2b3e }, // wip:true を付けると未実装扱い（選択不可・通常進行でも使わない）
+  { name: "3周目ボス：黒衣の女戦士（マシンガン）", hp: 100, sky: 0x6f8f7c },
 ];
 // 通常進行で周回ごとに使うボス：未実装(wip)を除いて順番に回す
 const bossFor = (l) => {
@@ -2445,6 +2449,22 @@ function spawn(e) {
     return;
   }
   spawnFoot(e); // 徒歩で出現する位置・状態を設定
+  if (e.b3) {
+    e.hp = e.mhp = BOSS_STAGES[bossIdx].hp;
+    e.C.root.position.set(0, 0, -23);
+    e.last = null;
+    e.ground = 0;
+    e.C.root.rotation.set(0, Math.PI, 0);
+    if (e.white) {
+      e.hp = e.mhp = 5; // ライフル5発、ハンドガン3発で倒れる
+      e.C.root.position.set(-3.5 * (b3Other(e) || -1), 0, Math.max(-22, Math.min(22, P.root.position.z + (P.root.position.z > 0 ? -18 : 18))));
+      if (e.navy) e.C.root.position.z *= 0.6;
+      e.ground = 15;
+      e.healed = false;
+    }
+    b3Cover(e, P.root.position);
+    return;
+  }
   if (e.b2) {
     // 2周目ボス（女性兵士）：行動は通常の敵と同じ。トラックには乗らない
     e.hp = e.mhp = BOSS_STAGES[bossIdx].hp;
@@ -2484,6 +2504,12 @@ function fireEnemy(e) {
   C.recoil = e.pst ? 1.5 : 1;
   C.flashT = 0.05;
   (e.pst ? C.pMuzzle : C.muzzle).getWorldPosition(mp);
+  if (e.b3) {
+    const from = C.spine.getWorldPosition(new THREE.Vector3()), v = mp.clone().sub(from);
+    ray.far = v.length();
+    ray.set(from, v.normalize());
+    if (ray.intersectObjects(obsMeshes)[0]) return;
+  }
   const sp = spatial(mp);
   if (!paused) shotSnd(0.8 * sp[0], sp[1], e.pst ? 1 : 0);
   const dir = tg.clone().sub(mp),
@@ -2505,6 +2531,13 @@ function fireEnemy(e) {
       .add(
         new THREE.Vector3((Math.random() - 0.5) * 3, (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 3),
       );
+  if (e.b3) {
+    const v = end.clone().sub(mp);
+    ray.far = v.length();
+    ray.set(mp, v.normalize());
+    const hit = ray.intersectObjects(obsMeshes)[0];
+    if (hit) end = hit.point;
+  }
   tracer(mp, end, 0xff7755);
 }
 // ---- 遮蔽物からのスナップ・リーン ----
@@ -2714,6 +2747,13 @@ function updEnemy(e, dt, t) {
   if (e.mk) e.mk.visible = false; // 予備動作マーク（b2Melee が予備動作中だけ表示する）
   if (e.bcT > 0) e.bcT -= dt;
   if (e.dead > 0) {
+    if (e.white && !e.healed) {
+      e.healed = true;
+      if (!(dead > 0)) {
+        hp = MAX_HP;
+        updHpMeter();
+      }
+    }
     e.dead += dt;
     r.rotation.x = (Math.min(e.dead * 3, 1) * Math.PI) / 2;
     C.aimT = 0;
@@ -2738,15 +2778,23 @@ function updEnemy(e, dt, t) {
     }
     e.hs = null;
     e.sk = null;
+    if (e.b3) {
+      p.y = 0;
+      p.x = Math.max(-14, Math.min(14, p.x));
+      p.z = e.b3 ? Math.max(-26, Math.min(26, p.z)) : p.z;
+      r.rotation.y = e.face;
+      r.rotation.z = 0;
+    }
     animate(C, dt, t);
     if (e.boss) beam.visible = false;
-    if (e.dead > 3) {
-      if (e.boss || e.b2) bossClear();
+    if (e.dead > (e.white ? 5 : 3)) {
+      if (!e.white && (e.boss || e.b2 || e.b3)) bossClear();
       else spawn(e);
     }
     return;
   }
   if (e.ride) return; // トラックで移動中（姿は非表示）
+  if (e.b3) return b3Upd(e, dt, t);
   aiGy = e.gy || 0;
   if (e.b2) {
     // 女性兵士の足元の高さ（階段・2F）
@@ -3660,7 +3708,20 @@ function applyStage() {
   sun.intensity = m2 ? 0.25 : b ? 0.35 : 0.9;
   sun.shadow.bias = m2 ? -0.0008 : 0; // 室内マップは明るい面の影のギザギザ（シャドウアクネ）を抑える
   sun.shadow.normalBias = m2 ? 0.05 : 0;
-  setMap(m2 ? 1 : 0);
+  setMap(m2 ? 1 : bossIdx === 2 ? 2 : 0);
+  if (bossIdx === 2) {
+    // 3周目ボスのホールは明るめ
+    hemi.intensity = 0.95;
+    sun.intensity = 0.55;
+    scene.fog.near = 55;
+    scene.fog.far = 160;
+  }
+  if (bossIdx === 2) {
+    P.root.position.set(0, 0, 24);
+    pgy = 0;
+    yaw = 0;
+    pitch = 0.1;
+  }
   mapLights.forEach((l) => (l.intensity = m2 ? 0.9 : 0));
   if (m2) {
     P.root.position.set(MAP2.px, 0, MAP2.pz); // コンビニ側から開始（北＝整備工場の方を向く）
@@ -6104,6 +6165,843 @@ function slideUpd(e, dt, t) {
 }
 // ---- 死亡演出：倒れる→暗転→結果画面とキルカメラ→クリックで復活 ----
 // ============================================================
+// 12e. 3周目ボス：黒衣の女戦士（柱の陰・側転・壁走り）
+// ============================================================
+const map3 = { g: new THREE.Group(), solids: [], ready: false, cols: [] };
+scene.add(map3.g);
+function buildMap3() {
+  map3.ready = true;
+  const box = (x, y, z, w, h, d, c, o, wall) => {
+    const m = mk(w, h, d, c, x, y, z);
+    map3.g.add(m);
+    if (o || wall) map3.solids.push({ m, o });
+  };
+  const roof = new THREE.Mesh(new THREE.PlaneGeometry(33, 57), new THREE.MeshBasicMaterial({ color: 0x668270 }));
+  roof.rotation.x = Math.PI / 2;
+  roof.position.y = 6.52;
+  map3.g.add(roof);
+  for (const s of [-1, 1]) {
+    box(s * 16.4, 3.25, 0, 0.8, 6.5, 57, 0x6d8a76, null, true); // 横壁
+    box(0, 3.25, s * 28.4, 33, 6.5, 0.8, 0x627d6b, null, true); // 端の壁
+    box(s * 3.5, 0.01, 0, 1.4, 0.02, 56, 0x3d5a48); // 床の帯
+    for (let z = -18; z <= 18; z += 9) {
+      const x = s * 7;
+      box(x, 3.25, z, 1.8, 6.5, 1.8, 0x86a690, { x, z, hx: 0.9, hz: 0.9, h: 6.5 });
+      box(x, 0.15, z, 2.3, 0.3, 2.3, 0x557060);
+      box(x, 6.2, z, 2.3, 0.6, 2.3, 0x557060);
+      box(s * 15.9, 5, z + 4.5, 0.2, 0.2, 4, 0xd8ffe0);
+      map3.cols.push({ x, z });
+    }
+  }
+}
+const _u3 = new THREE.Vector3(), _f3 = new THREE.Vector3(), _b3q = new THREE.Quaternion();
+function b3Go(e, st) { e.st = st; e.tm = 0; }
+// 移動開始：a→b を dur 秒で
+function b3Move(e, st, x, z, dur) {
+  const p = e.C.root.position;
+  b3Go(e, st);
+  e.a = { x: p.x, z: p.z };
+  e.b = { x: Math.max(-14.5, Math.min(14.5, x)), z: Math.max(-26, Math.min(26, z)) };
+  e.dur = dur;
+}
+// プレイヤーに少しずつ近い柱の裏を選ぶ
+function b3Other(e) {
+  const o = e.white && enemies.find((q) => q.b3 && !q.white);
+  return o ? (o.C.root.position.x >= 0 ? 1 : -1) : 0;
+}
+function b3Cover(e, pp) {
+  const p = e.C.root.position, now = Math.hypot(pp.x - p.x, pp.z - p.z);
+  if (!(e.ground > 0) && Math.abs(pp.z - p.z) > 12 && Math.random() < 0.7) return b3Wall(e, pp, true);
+  let best = null, bs = 1e9;
+  for (const c of map3.cols) {
+    const dx = c.x - pp.x, dz = c.z - pp.z, d = Math.hypot(dx, dz) || 1,
+      x = c.x + (dx / d) * 2.3, z = c.z + (dz / d) * 2.3,
+      want = e.white ? 7 : Math.max(7, now - 8),
+      s = Math.abs(d - want) * (e.white ? 2 : 1) + Math.hypot(x - p.x, z - p.z) * (e.white ? 0.15 : 0.4) + Math.random() * 3 +
+          (c.x * b3Other(e) > 0 ? 8 : 0);
+    const taken = enemies.some((o) => o !== e && o.b3 && o.cov && Math.hypot(o.cov.x - x, o.cov.z - z) < 3);
+      if (d > 5 && !taken && s < bs) { bs = s; best = { x, z }; }
+  }
+  e.cov = best || { x: p.x, z: p.z };
+  b3Go(e, "run");
+}
+function b3Shoot(e, dt) {
+  e.cd -= dt;
+  if (e.cd > 0 || dead > 0) return;
+  if (e.gun2) (e.gun2.visible && e.shots % 2 ? e.gun2 : e.C.rifle).add(e.C.muzzle);
+  fireEnemy(e);
+  e.shots = (e.shots || 0) + 1;
+  e.cd = e.white ? (e.shots % 5 ? 0.28 : 1) : e.shots % 8 ? 0.09 : 0.7;
+}
+// 片手側転の手足
+function b3Cart(e) {
+  const C = e.C, u = Math.min(1, e.tm / e.dur),
+    ramp = (a, b) => ss(Math.max(0, Math.min(1, (u - a) / (b - a)))),
+    openR = ramp(0.08, 0.35) * (1 - ramp(0.72, 0.9)), // 右脚が先に上がり、先に着地
+    openL = ramp(0.22, 0.48) * (1 - ramp(0.82, 1)),
+    bend = Math.sin(Math.min(1, u / 0.5) * Math.PI),
+    reach = ramp(0, 0.2) * (1 - ramp(0.75, 0.95));
+  // d=1：左手を着いて右脚から上げる／d=-1：その左右反転
+  const d = e.hand, right = d > 0,
+    lead = right ? C.thR : C.thL, trail = right ? C.thL : C.thR, free = right ? C.L : C.R;
+  lead.rotation.set(0, 0, d * (0.25 + openR * 0.8));
+  trail.rotation.set(0, 0, -d * (0.25 + openL * 0.8));
+  C.shR.rotation.x = C.shL.rotation.x = -0.05;
+  C.spine.rotation.z = d * bend * 0.5; // 手を着く側へ上体を倒す
+  e.spineZ = true;
+  free.sh.rotation.set(0, 0, d * lerp(-1.5, -2.95, reach)); // 空いた腕を横へ → 頭上へ伸ばして床に着く
+  free.el.rotation.set(0, 0, 0);
+  // いちばん低い手足を床に合わせる
+  C.root.updateMatrixWorld(true);
+  _bx.makeEmpty();
+  for (const g of [C.shL, C.shR, free.sh])
+    g.traverse((o) => o.isMesh && o.visible && o.material.visible && o.material.opacity > 0 && _bx.expandByObject(o));
+  if (!_bx.isEmpty()) C.root.position.y -= _bx.min.y;
+}
+// サイドステップの脚
+function b3Step(e) {
+  const C = e.C, r = C.root;
+  if (e.tm >= e.dur) return;
+  // 体から見て右(+1)か左(-1)か
+  const side = (e.b.x - e.a.x) * Math.cos(r.rotation.y) - (e.b.z - e.a.z) * Math.sin(r.rotation.y) >= 0 ? 1 : -1,
+    u = ((e.tm / e.dur) * 2) % 1,
+    open = Math.sin(Math.min(1, u / 0.65) * Math.PI), // 進む側の脚を踏み出す
+    push = Math.sin(Math.max(0, (u - 0.25) / 0.75) * Math.PI), // 反対の脚で蹴って寄せる
+    right = side > 0,
+    lead = right ? C.thR : C.thL, trail = right ? C.thL : C.thR,
+    ls = right ? C.shR : C.shL, ts = right ? C.shL : C.shR;
+  lead.rotation.set(0.25 * open, 0, side * 0.55 * open);
+  ls.rotation.x = -0.15 - 0.6 * open;
+  trail.rotation.set(0.15, 0, -side * 0.45 * push);
+  ts.rotation.x = -0.25 - 0.3 * push;
+  r.updateMatrixWorld(true);
+  _bx.makeEmpty();
+  for (const g of [C.shL, C.shR])
+    g.traverse((o) => o.isMesh && o.visible && o.material.visible && o.material.opacity > 0 && _bx.expandByObject(o));
+  if (!_bx.isEmpty()) r.position.y -= _bx.min.y;
+}
+// スライディングの脚
+function b3Slide(e) {
+  const C = e.C, r = C.root;
+  C.thR.rotation.set(0.75, 0, 0); // 前へ伸ばす脚
+  C.shR.rotation.x = -0.1;
+  C.thL.rotation.set(0.35, 0, -0.2); // 折りたたむ脚
+  C.shL.rotation.x = -1.9;
+  r.updateMatrixWorld(true);
+  _bx.makeEmpty();
+  for (const g of [C.shL, C.shR])
+    g.traverse((o) => o.isMesh && o.visible && o.material.visible && o.material.opacity > 0 && _bx.expandByObject(o));
+  if (!_bx.isEmpty()) r.position.y -= _bx.min.y;
+}
+// 天井から降りた後の低い着地ポーズ（左手を床に着き、左脚を横へ伸ばし、右膝を深く曲げる）
+function b3Pose(e) {
+  const C = e.C, r = C.root, w = ss(Math.min(1, e.tm / 0.18, Math.max(0, (1.8 - e.tm) / 0.18)));
+  C.thL.rotation.set(0, 0, -1.1 * w); // 横へ伸ばす脚
+  C.shL.rotation.x = -0.05;
+  C.thR.rotation.set(1.5 * w, 0, 0.35 * w); // 深く曲げる脚
+  C.shR.rotation.x = -2.1 * w;
+  C.spine.rotation.x = -0.8 * w; // 前かがみ
+  C.spine.rotation.z = 0.6 * w; // 手を着く側へ傾ける
+  e.spineZ = e.spineX = true;
+  r.updateMatrixWorld(true);
+  _bx.makeEmpty();
+  for (const g of [C.shL, C.shR])
+    g.traverse((o) => o.isMesh && o.visible && o.material.visible && o.material.opacity > 0 && _bx.expandByObject(o));
+  if (!_bx.isEmpty()) r.position.y -= _bx.min.y;
+  r.updateMatrixWorld(true);
+  // 左手を肩の外側の床へ
+  const t = C.L.sh.getWorldPosition(new THREE.Vector3());
+  t.x -= Math.cos(r.rotation.y) * 0.2;
+  t.z += Math.sin(r.rotation.y) * 0.2;
+  t.y = 0.04;
+  C.spine.worldToLocal(t).sub(C.L.sh.position).normalize();
+  C.L.sh.quaternion.slerp(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, -1, 0), t), w);
+  C.L.el.quaternion.slerp(new THREE.Quaternion(), w);
+}
+// 壁走りの脚：蹴り脚を高く上げて先に着地し、空中では両脚を開く
+const _bx = new THREE.Box3();
+function b3Legs(e) {
+  const C = e.C, st = e.st;
+  C.thL.rotation.z = C.thR.rotation.z = 0;
+  if (e.spineX) { C.spine.rotation.x = 0; e.spineX = false; }
+  if (e.spineZ) { C.spine.rotation.z = 0; e.spineZ = false; }
+  if (st === "cart") return b3Cart(e);
+  if (st === "peek" || st === "back") return b3Step(e);
+  if (st === "slide") return b3Slide(e);
+  if (st === "pose") return b3Pose(e);
+  if (st !== "climb" && st !== "ceil" && st !== "jump" && st !== "leap" && st !== "wall" && st !== "flip" && st !== "land") return;
+  const n = e.n, side = e.t.x * n.z - e.t.z * n.x, // 体から見て壁がある側（+1 = 右）
+    kL = C.thL.position.x * side > 0,
+    kt = kL ? C.thL : C.thR, ks = kL ? C.shL : C.shR, // 蹴り脚
+    ot = kL ? C.thR : C.thL, os = kL ? C.shR : C.shL; // 反対の脚
+  const leg = (th, sh, x, z, knee) => { th.rotation.x = x; th.rotation.z = z; sh.rotation.x = knee; };
+  let wall = 0, floor = 0, feet = [C.shL, C.shR];
+  if (st === "climb" || st === "ceil") {
+    const w = Math.sin(C.ph);
+    leg(C.thL, C.shL, w * 0.8, 0, -0.1 - Math.max(0, -w) * 0.9);
+    leg(C.thR, C.shR, -w * 0.8, 0, -0.1 - Math.max(0, w) * 0.9);
+    if (st === "climb") wall = Math.min(1, e.tm * 4);
+  } else if (st === "leap") {
+    const u = Math.min(1, e.tm / 0.5);
+    leg(kt, ks, 0, side * (0.3 + 0.7 * u), -0.05);
+    leg(ot, os, 0.6, -side * 0.35, -1.3);
+  } else if (st === "jump") {
+    const w = Math.min(1, e.tm / 0.22), u = Math.max(0, Math.min(1, (e.tm - 0.22) / 0.42)),
+      a = 1.1 * ss(w) * (1 - ss(Math.max(0, (u - 0.3) / 0.7))); // 蹴り脚は腰より低め
+    const q = ss(Math.max(0, (u - 0.5) / 0.5)); // 体の向きの切り替わり具合
+    leg(kt, ks, lerp(a, 0.25, q), side * a * q, -0.55);
+    const b = Math.sin(w * Math.PI), // 踏み込み（沈む→伸びる）
+      late = Math.max(0, (u - 0.5) / 0.5); // 離地後に膝を畳み始める
+    leg(ot, os, 0.5 * b, -side * 0.1, -0.05 - 1.0 * b - Math.sin(late * Math.PI) * 0.7);
+    C.spine.rotation.z = -side * 0.2 * (a / 1.1) * q; // 上体を反対側へ倒して釣り合いを取る
+    e.spineZ = true;
+    wall = Math.max(0, (u - 0.7) / 0.3);
+    floor = Math.max(0, 1 - u * 5); // 蹴り出すまで軸足を接地
+    if (floor) feet = [os];
+  } else if (st === "wall") {
+    const w = Math.sin(C.ph);
+    leg(C.thL, C.shL, w * 0.8, 0, -0.1 - Math.max(0, -w) * 0.9);
+    leg(C.thR, C.shR, -w * 0.8, 0, -0.1 - Math.max(0, w) * 0.9);
+    wall = 1;
+  } else if (st === "flip") {
+    const u = Math.min(1, e.tm / 0.95),
+      open = Math.min(1, u * 4, (1 - u) * 4), // 空中で脚を開いている度合い
+      high = Math.sin(Math.min(1, u / 0.4) * Math.PI), // 踏み切り直後の振り上げ
+      end = Math.max(0, (u - 0.7) / 0.3);
+    leg(kt, ks, 0, side * (0.9 * open + 0.8 * high), -0.05);
+    leg(ot, os, 0.9 * end, -side * 0.9 * open, -0.15 - 1.3 * end);
+    wall = e.pil ? 0 : Math.max(0, 1 - u * 5);
+    floor = end;
+  } else {
+    leg(kt, ks, 0.35, side * 0.25, -0.5);
+    leg(ot, os, 0.9, -side * 0.25, -1.5);
+    floor = 1;
+  }
+  // 見えている足の先端を測り、壁・床にぴったり合わせる
+  C.root.updateMatrixWorld(true);
+  _bx.makeEmpty();
+  for (const g of feet)
+    g.traverse((o) => o.isMesh && o.visible && o.material.visible && o.material.opacity > 0 && _bx.expandByObject(o));
+  if (_bx.isEmpty()) return;
+  const p = C.root.position;
+  if (st === "ceil") p.y += 6.5 - _bx.max.y;
+  if (wall) {
+    const k = n.x ? "x" : "z";
+    p[k] += (n[k] * e.L - (n[k] > 0 ? _bx.max[k] : _bx.min[k])) * wall;
+  }
+  if (floor) p.y -= _bx.min.y * floor;
+}
+// 壁走りの面（4面のうち最寄り）を決める
+function b3Wall(e, pp, onlySide) {
+  const p = e.C.root.position, side = onlySide || 16 - Math.abs(p.x) < 28 - Math.abs(p.z);
+  e.pil = null;
+  e.L = side ? 16 : 28;
+  e.n = side ? { x: p.x < 0 ? -1 : 1, z: 0 } : { x: 0, z: p.z < 0 ? -1 : 1 };
+  e.t = side ? { x: 0, z: pp.z >= p.z ? 1 : -1 } : { x: pp.x >= p.x ? 1 : -1, z: 0 };
+  e.goal = side
+    ? { x: e.n.x * 12, z: Math.max(-24, Math.min(24, p.z + e.t.z * 2.5)) }
+    : { x: Math.max(-11, Math.min(11, p.x + e.t.x * 2.5)), z: e.n.z * 24 };
+  if (side) {
+    const z = [0, 4.5, -4.5, 9, -9]
+      .map((o) => Math.max(-24, Math.min(24, e.goal.z + o)))
+      .find((z) => b3Free(p, e.goal.x, z, 1.4));
+    if (z !== undefined) e.goal.z = z;
+  }
+  b3Go(e, "approach");
+}
+// 隣り合う2本の柱を選ぶ（プレイヤー側へ進む）
+function b3Pillar(e, pp) {
+  const p = e.C.root.position, d = pp.z >= p.z ? 1 : -1;
+  let a = null, best = 1e9;
+  for (const c of map3.cols) {
+    const q = Math.hypot(c.x - p.x, c.z - p.z);
+    if (Math.abs(c.z + 9 * d) <= 18 && q < best) { best = q; a = c; }
+  }
+  if (!a) return b3Wall(e, pp);
+  e.pil = {
+    a: { x: a.x, y: 2.4, z: a.z + d * 1.75 },
+    b: { x: a.x, y: 3.2, z: a.z + d * 7.25 },
+    land: { x: a.x, z: a.z + d * 4 },
+  };
+  e.n = { x: 0, z: -d };
+  e.t = { x: pp.x >= a.x ? 1 : -1, z: 0 };
+  e.goal = { x: a.x, z: a.z + d * 4.5 };
+  b3Go(e, "approach");
+}
+// 射撃時：銃口と顔をプレイヤーへ向ける（壁や空中で体が傾いていても、弾が銃口の先へ飛ぶ）
+const _am = new THREE.Matrix4(), _av = new THREE.Vector3(), _ad = new THREE.Vector3(),
+  _ap = new THREE.Vector3(), _aq = new THREE.Quaternion(), _aup = new THREE.Vector3(0, 1, 0);
+function b3Aim(e) {
+  const C = e.C, g = C.rifle, hand = C.mir < 0 ? -1 : 1;
+  C.root.updateMatrixWorld(true);
+  _av.copy(P.root.position);
+  _av.y += 1.2;
+  C.spine.worldToLocal(_av); // 上半身から見たプレイヤーの位置
+  _ad.copy(_av).sub(_ap.set(0.14 * hand, 0.45, 0)).normalize();
+  const back = _ad.z > 0.2; // 後ろ側を狙うときは、体の外側で片手撃ち
+  if (back) _ap.x = 0.36 * hand;
+  if (e.gun2 && e.st !== "cart" && e.st !== "pose") _ap.set(0.32 * hand, 0.47, 0);
+  _ad.copy(_av).sub(_ap).normalize();
+  g.position.copy(_ap).addScaledVector(_ad, e.gun2 ? 0.46 : 0.38);
+  g.quaternion.setFromRotationMatrix(_am.lookAt(g.position, _av, _aup));
+  g.updateMatrix();
+  const gun = hand > 0 ? C.R : C.L, sub = hand > 0 ? C.L : C.R;
+  ik(gun, hand, gR, g);
+  if (e.gun2 && e.st !== "cart" && e.st !== "pose") {
+    const h = e.gun2;
+    _ap.set(-0.32 * hand, 0.47, 0);
+    _ad.copy(_av).sub(_ap).normalize();
+    h.position.copy(_ap).addScaledVector(_ad, 0.46);
+    h.quaternion.setFromRotationMatrix(_am.lookAt(h.position, _av, _aup));
+    h.updateMatrix();
+    ik(sub, -hand, gR, h);
+  } else if (!back && e.st !== "cart" && e.st !== "pose") ik(sub, -hand, e.white ? gR : gL, g);
+  // 顔も狙う方向へ（首が回る範囲まで）
+  _ad.copy(_av).sub(C.head.position).normalize();
+  _aq.setFromUnitVectors(_ap.set(0, 0, -1), _ad);
+  const ang = 2 * Math.acos(Math.min(1, Math.abs(_aq.w)));
+  C.head.quaternion.identity().slerp(_aq, Math.min(1, 1.2 / (ang || 1)));
+  e.aimH = true;
+}
+// 進路が柱や壁に当たらないか（側転・飛び出しの前に確認）
+function b3Free(p, x, z, m) {
+  if (Math.abs(x) > 14 || Math.abs(z) > 26) return false;
+  for (let i = 1; i <= 16; i++) {
+    const qx = lerp(p.x, x, i / 16), qz = lerp(p.z, z, i / 16);
+    if (map3.cols.some((c) => Math.abs(qx - c.x) < m && Math.abs(qz - c.z) < m)) return false;
+  }
+  return true;
+}
+// 体と銃口が柱にめり込んでいたら、外へ押し戻す
+const _cq = new THREE.Vector3();
+function b3Clear(e) {
+  const C = e.C, p = C.root.position;
+  for (const [o, m] of [[C.spine, 1.2], [C.muzzle, 1.1]]) {
+    C.root.updateMatrixWorld(true);
+    o.getWorldPosition(_cq);
+    for (const c of map3.cols) {
+      const x = _cq.x - c.x, z = _cq.z - c.z, ox = m - Math.abs(x), oz = m - Math.abs(z);
+      if (ox <= 0 || oz <= 0) continue;
+      if (ox < oz) p.x += ox * (x < 0 ? -1 : 1);
+      else p.z += oz * (z < 0 ? -1 : 1);
+    }
+  }
+  C.root.updateMatrixWorld(true);
+}
+// 進路をふさぐ柱を駆け上がる（0:天井を走る／1:バク転で床へ／2:隣の柱へ跳ぶ）
+function b3Climb(e, c, mode) {
+  const p = e.C.root.position, x = c.x - p.x, z = c.z - p.z,
+    n = Math.abs(x) > Math.abs(z) ? { x: Math.sign(x), z: 0 } : { x: 0, z: Math.sign(z) || 1 };
+  e.n = n;
+  e.t = { x: -n.z, z: n.x };
+  e.col = c;
+  e.mode = mode === undefined ? Math.floor(Math.random() * 3) : mode;
+  e.L = (n.x ? n.x * c.x : n.z * c.z) - 0.95; // 柱の面の位置
+  e.from = { x: p.x, y: 0.95, z: p.z };
+  e.to = { x: c.x - n.x * 1.9, y: e.mode === 0 ? 5.55 : 4, z: c.z - n.z * 1.9 };
+  e.pil = { land: null };
+  b3Go(e, "climb");
+}
+// なびくコートとポニーテール（節をつないで、体の動きの後を追わせる）
+function b3Chain(par, x, y, z, num, len, w, d, color, lining, back) {
+  const segs = [];
+  let p = par;
+  for (let i = 0; i < num; i++) {
+    const g = new THREE.Group();
+    g.position.set(i ? 0 : x, i ? -len : y, i ? 0 : z);
+    g.add(mk(w, len + 0.02, d, color, 0, -len / 2, 0));
+    if (lining) g.add(mk(0.03, len, d + 0.01, lining, Math.sign(x) * w * 0.5, -len / 2, 0));
+    p.add(g);
+    segs.push(g);
+    p = g;
+  }
+  return { segs, back, dir: new THREE.Vector3(0, -1, 0), vel: new THREE.Vector3(), prev: null };
+}
+const _hairw = new THREE.Vector3(), _hairv = new THREE.Vector3(), _haird = new THREE.Vector3(),
+  _hairdown = new THREE.Vector3(0, -1, 0), _hairqa = new THREE.Quaternion(), _hairqb = new THREE.Quaternion();
+function b3Cloth(e, dt, t) {
+  if (dt <= 0) return;
+  e.C.root.updateMatrixWorld(true);
+  for (const c of e.cloth) {
+    const top = c.segs[0];
+    top.getWorldPosition(_hairw);
+    if (!c.prev) c.prev = _hairw.clone();
+    _hairv.copy(_hairw).sub(c.prev).divideScalar(dt);
+    c.prev.copy(_hairw);
+    if (_hairv.lengthSq() > 900) _hairv.set(0, 0, 0); // 瞬間移動は無視
+    c.vel.lerp(_hairv, Math.min(1, dt * 10));
+    // 重力＋進行方向と逆向きの風
+    _haird.copy(c.vel).multiplyScalar(-0.28);
+    _haird.y -= 1;
+    c.dir.lerp(_haird.normalize(), Math.min(1, dt * 7)).normalize();
+    top.parent.getWorldQuaternion(_hairqa).invert();
+    _haird.copy(c.dir).applyQuaternion(_hairqa);
+    if (c.back && _haird.z < 0.08) { _haird.z = 0.08; _haird.normalize(); } // 体の前へは回り込ませない
+    _hairqb.setFromUnitVectors(_hairdown, _haird);
+    const wind = Math.min(1, c.vel.length() / 7), n = c.segs.length;
+    c.segs.forEach((g, i) => {
+      g.quaternion.identity().slerp(_hairqb, i ? 0.5 / (n - 1) : 0.5);
+      g.rotateX(Math.sin(t * 17 - i * 1.4 + top.position.x * 9) * 0.22 * wind * (i + 1) / n); // はためき
+    });
+  }
+}
+// どの動きの途中でも、体を柱の中に入れない（直前にいた側の面で止める）
+function b3Solid(e) {
+  const C = e.C, p = C.root.position, m = 1.35;
+  C.root.updateMatrixWorld(true);
+  const q = C.spine.getWorldPosition(new THREE.Vector3()), last = e.last || q;
+  for (const c of map3.cols) {
+    // 直前の位置からの移動を細かく調べ、すり抜けも防ぐ
+    let hit = false;
+    for (let i = 1; i <= 8 && !hit; i++)
+      hit = Math.abs(lerp(last.x, q.x, i / 8) - c.x) < m && Math.abs(lerp(last.z, q.z, i / 8) - c.z) < m;
+    if (!hit) continue;
+    const ax = Math.abs(last.x - c.x) > Math.abs(last.z - c.z) ? "x" : "z",
+      edge = c[ax] + (last[ax] >= c[ax] ? m : -m), d = edge - q[ax];
+    p[ax] += d;
+    q[ax] += d;
+  }
+  e.last = q;
+  C.root.updateMatrixWorld(true);
+}
+// 中央通路へ出て地上攻撃（移動射撃／スライディング射撃）
+function b3Aisle(e, pp) {
+  const p = e.C.root.position, k = p.z >= pp.z ? 1 : -1, gx = b3Other(e) ? -b3Other(e) * (1.5 + Math.random() * 2) : (Math.random() - 0.5) * 7,
+    base = Math.max(-23, Math.min(23, pp.z + k * (e.white ? 7 : 10))),
+    gz = [0, 4.5, -4.5, 9, -9].map((o) => Math.max(-24, Math.min(24, base + o))).find((z) => b3Free(p, gx, z, 1.4));
+  e.goal = { x: gx, z: gz === undefined ? base : gz };
+  e.slide = Math.random() < 0.6;
+  b3Go(e, "sally");
+}
+// 紺衣の女戦士：太もものホルスター（移動中は収め、撃つときに抜く）
+function b3Holster(e) {
+  const C = e.C, one = e.st === "cart" || e.st === "pose",
+    free = e.st === "cart" && e.hand < 0 ? 1 : -1; // 床に着く手の側（-1 左／+1 右）
+  if (one) {
+    e.draw = 1;
+    C.rifle.visible = true;
+    e.gun2.visible = false;
+    e.hol.forEach((h) => (h.visible = h.userData.side === free));
+    return;
+  }
+  const d = e.draw, out = d > 0.25;
+  C.rifle.visible = e.gun2.visible = out;
+  e.hol.forEach((h) => (h.visible = !out));
+  if (d >= 1) return;
+  C.root.updateMatrixWorld(true);
+  for (const [g, a, side, th] of [[C.rifle, C.R, 1, C.thR], [e.gun2, C.L, -1, C.thL]]) {
+    if (d <= 0) {
+      // 手ぶら：腕を自然に振る
+      const sw = Math.sin(C.ph) * side * Math.min(1, C.spd / 5); // 正＝腕が前
+      a.sh.rotation.set(sw * 0.5, 0, side * 0.12);
+      a.el.rotation.set(0.3 + Math.max(0, sw) * 0.65, 0, 0); // 前に振るとき前腕を約55°まで曲げる
+      continue;
+    }
+    const from = C.spine.worldToLocal(th.localToWorld(new THREE.Vector3(side * 0.14, -0.1, 0)));
+    g.position.copy(from.lerp(g.position, d));
+    g.quaternion.copy(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2).slerp(g.quaternion, d));
+    g.updateMatrix();
+    ik(a, side, gR, g);
+  }
+}
+function b3Upd(e, dt, t) {
+  if (paused) return;
+  const C = e.C, r = C.root, p = r.position, pp = P.root.position,
+    dx = pp.x - p.x, dz = pp.z - p.z, face = Math.atan2(-dx, -dz);
+  let fire = false, cro = 0, spd = 0, pitch = 0;
+  e.tm += dt;
+  if (e.ground > 0) e.ground -= dt;
+  const k = Math.min(1, e.tm / (e.dur || 1));
+  if (e.st === "run") {
+    const x = e.cov.x - p.x, z = e.cov.z - p.z, d = Math.hypot(x, z);
+    // 進行方向に柱があれば駆け上がる
+    const col = d >= 0.35 && map3.cols.find((q) => Math.abs(p.x + (x / d) - q.x) < 1.5 && Math.abs(p.z + (z / d) - q.z) < 1.5);
+    if (col && !(e.ground > 0)) b3Climb(e, col);
+    else if (col) {
+      const s = (col.x - p.x) * (-z / d) + (col.z - p.z) * (x / d) > 0 ? -1 : 1;
+      p.x += (-z / d) * s * 6.5 * dt;
+      p.z += (x / d) * s * 6.5 * dt;
+      collide(p);
+      spd = 6.5;
+      if (e.tm > 3) b3Go(e, "hide");
+    }
+    else if (d < 0.35 || e.tm > 3) b3Go(e, "hide");
+    else {
+      const sp = e.navy ? 9 : e.white ? 8 : 6.5;
+      p.x += (x / d) * Math.min(d, sp * dt);
+      p.z += (z / d) * Math.min(d, sp * dt);
+      collide(p);
+      spd = 6.5;
+    }
+    r.rotation.set(0, d < 0.35 ? face : Math.atan2(-x, -z), 0);
+    p.y = 0;
+  } else if (e.st === "hide") {
+    cro = 0.8;
+    r.rotation.set(0, face, 0);
+    // 約3割は、隠れている柱を駆け上がって天井から攻撃
+    if (e.tm > 0.9 && !(e.ground > 0) && Math.random() < 0.3) {
+      const near = map3.cols.reduce((a, c) => (Math.hypot(c.x - p.x, c.z - p.z) < Math.hypot(a.x - p.x, a.z - p.z) ? c : a));
+      b3Climb(e, near, 0);
+    } else if (e.tm > 0.9 && Math.random() < 0.4) b3Aisle(e, pp);
+    else if (e.tm > 0.9) {
+      const q = Math.random() * (e.ground > 0 ? 0.55 : 1), s = Math.random() < 0.5 ? -1 : 1,
+        d = Math.hypot(dx, dz) || 1, sx = (-dz / d) * s, sz = (dx / d) * s;
+      // 左右どちらへ動けるか（柱を通らない向き）を調べる
+      const open = (len, m) => [1, -1].sort(() => Math.random() - 0.5)
+        .find((k) => b3Free(p, p.x + (dz / d) * len * k, p.z - (dx / d) * len * k, m));
+      const pk = q < 0.3 && open(2, 1.4), ct = q >= 0.3 && q < 0.55 && open(4, 2);
+      if (pk) { e.home = { x: p.x, z: p.z }; b3Move(e, "peek", p.x + (dz / d) * 2 * pk, p.z - (dx / d) * 2 * pk, 0.65); }
+      else if (ct) {
+        e.hand = ct;
+        b3Move(e, "cart", p.x + (dz / d) * 4 * ct, p.z - (dx / d) * 4 * ct, 1.3);
+      }
+      else if (e.ground > 0) b3Aisle(e, pp);
+      else if (q < 0.8) b3Wall(e, pp);
+      else b3Pillar(e, pp);
+      e.side = s;
+    }
+  } else if (e.st === "sally" || e.st === "strafe") {
+    const x = e.goal.x - p.x, z = e.goal.z - p.z, d = Math.hypot(x, z),
+      v = e.st === "sally" ? (e.navy ? 9 : 7) : e.navy ? 5 : 4;
+    if (d > 0.3) {
+      p.x += (x / d) * Math.min(d, v * dt);
+      p.z += (z / d) * Math.min(d, v * dt);
+      collide(p);
+      spd = v;
+    }
+    p.y = 0;
+    r.rotation.set(0, face, 0);
+    fire = true;
+    if (d <= 0.3 || e.tm > 2.5) {
+      if (e.st === "strafe") b3Cover(e, pp);
+      else if (e.slide) {
+        // プレイヤーの脇を狙って滑り込む
+        const q = Math.hypot(dx, dz) || 1, s = Math.random() < 0.5 ? -1 : 1,
+          vx = dx - (dz / q) * 2.5 * s, vz = dz + (dx / q) * 2.5 * s, m = Math.hypot(vx, vz) || 1;
+        e.sv = { x: vx / m, z: vz / m };
+        b3Go(e, "slide");
+      } else {
+        e.goal = { x: p.x > 0 ? -3.5 : 3.5, z: p.z };
+        b3Go(e, "strafe");
+      }
+    }
+  } else if (e.st === "slide") {
+    const u = Math.min(1, e.tm / 1.1), v = 12 * (1 - u * 0.75);
+    p.x = Math.max(-14, Math.min(14, p.x + e.sv.x * v * dt));
+    p.z = Math.max(-26, Math.min(26, p.z + e.sv.z * v * dt));
+    p.y = 0;
+    collide(p);
+    r.rotation.set(Math.min(1, e.tm / 0.15, (1 - u) / 0.2) * 0.95, Math.atan2(-e.sv.x, -e.sv.z), 0); // 上体を後ろへ倒す
+    fire = true;
+    if (u >= 1 || Math.hypot(dx, dz) < 2.5) b3Cover(e, pp);
+  } else if (e.st === "pose") {
+    // 低い姿勢のまま撃つ
+    p.y = 0;
+    r.rotation.set(0, face, 0);
+    fire = e.tm > 0.2;
+    if (e.tm > 1.8) b3Cover(e, pp);
+  } else if (e.st === "peek" || e.st === "back") {
+    const sk = (Math.floor(k * 2) + ss((k * 2) % 1)) / 2, m = k >= 1 ? 1 : sk;
+    p.x = lerp(e.a.x, e.b.x, m);
+    p.z = lerp(e.a.z, e.b.z, m);
+    p.y = 0;
+    collide(p);
+    r.rotation.set(0, face, 0);
+    fire = e.st === "peek";
+    if (e.st === "peek" && e.tm > 1.4) b3Move(e, "back", e.home.x, e.home.z, 0.6);
+    else if (e.st === "back" && k >= 1) b3Cover(e, pp);
+  } else if (e.st === "cart") {
+    // 片手側転：構え → 左手を床に着く → 脚を開いて通過 → 右足、左足の順に着地
+    const m = ss(Math.max(0, Math.min(1, (k - 0.15) / 0.73))), an = m * Math.PI * 2 * e.hand, h = 0.95,
+      cx = lerp(e.a.x, e.b.x, m), cz = lerp(e.a.z, e.b.z, m);
+    r.rotation.set(0, face, an);
+    p.set(cx + Math.sin(an) * Math.cos(face) * h, h - Math.cos(an) * h, cz - Math.sin(an) * Math.sin(face) * h);
+    fire = true;
+    if (k >= 1) { p.set(cx, 0, cz); r.rotation.z = 0; collide(p); b3Cover(e, pp); }
+  } else {
+    // 壁走り（4面）と柱の三角跳び。n＝蹴る面の向き、t＝体の正面の向き
+    const h = 0.95, n = e.n, t2 = e.t;
+    let along = Math.atan2(-t2.x, -t2.z);
+    const turn = (a, b, u) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * u;
+    // th：n 側へ倒れる角度（90°でその面が地面）
+    const pose = (c, th, yw) => {
+      r.quaternion.setFromAxisAngle(_u3.set(-n.z, 0, n.x), th).multiply(_b3q.setFromAxisAngle(_f3.set(0, 1, 0), yw));
+      p.set(c.x + n.x * Math.sin(th) * h, c.y - Math.cos(th) * h, c.z + n.z * Math.sin(th) * h);
+    };
+    const arc = (u, up) => ({
+      x: lerp(e.from.x, e.to.x, u),
+      y: lerp(e.from.y, e.to.y, u) + Math.sin(u * Math.PI) * up,
+      z: lerp(e.from.z, e.to.z, u),
+    });
+    const flip = (to, th0) => {
+      e.from = e.to;
+      e.to = { x: to.x, y: h, z: to.z };
+      for (const c of map3.cols) {
+        const x = e.to.x - c.x, z = e.to.z - c.z;
+        if (Math.abs(x) >= 1.5 || Math.abs(z) >= 1.5) continue;
+        if (Math.abs(x) > Math.abs(z)) e.to.x = c.x + (x < 0 ? -1.5 : 1.5);
+        else e.to.z = c.z + (z < 0 ? -1.5 : 1.5);
+      }
+      e.th0 = th0;
+      e.ceilDown = th0 === Math.PI;
+      b3Go(e, "flip");
+    };
+    if (e.st === "approach") {
+      const v = e.pil ? 7 : 11, x = e.goal.x - p.x, z = e.goal.z - p.z, d = Math.hypot(x, z) || 1;
+      p.x += (x / d) * Math.min(d, v * dt);
+      p.z += (z / d) * Math.min(d, v * dt);
+      collide(p);
+      p.y = 0;
+      spd = v;
+      e.yw = Math.atan2(-x, -z);
+      r.rotation.set(0, e.yw, 0);
+      if (d < 0.4 || e.tm > 2.5) {
+        e.from = { x: p.x, y: h, z: p.z };
+        if (e.pil) {
+          e.to = e.pil.a;
+          e.th0 = 0;
+          b3Go(e, "leap");
+        } else {
+          e.to = { x: n.x ? n.x * (e.L - h) : p.x + t2.x * 3.5, y: 2.6, z: n.z ? n.z * (e.L - h) : p.z + t2.z * 3.5 };
+          b3Go(e, "jump");
+        }
+      }
+    } else if (e.st === "jump") {
+      // 前半0.3秒は軸足を床に残して蹴り脚を振り上げ、その後に踏み切る
+      const w = Math.min(1, e.tm / 0.22), u = Math.max(0, Math.min(1, (e.tm - 0.22) / 0.42)),
+        c = arc(u, 0.7);
+      const wallYaw = Math.atan2(-n.x, -n.z);
+      pose(c, lerp(0.25 * w, Math.PI / 2, ss(u)), turn(turn(e.yw, wallYaw, ss(w)), along, ss(Math.max(0, (u - 0.5) / 0.5))));
+      if (u >= 1) { b3Go(e, "wall"); e.from = { ...e.to }; e.m = { ...t2 }; e.yw2 = along; e.back = false; }
+    } else if (e.st === "wall") {
+      const u = Math.min(1, e.tm / 1.3),
+        cap = (v, q) => Math.max(-q, Math.min(q, v)),
+        // 壁に沿った方向で、プレイヤーがいる向きと距離
+        gap = n.x ? dz : dx, f = gap >= 0 ? 1 : -1;
+      // 体は常にプレイヤーへ向ける。近づいたら後退に切り替え、そのまま下がり続ける
+      if (n.x) t2.z = f;
+      else t2.x = f;
+      if (!e.back && Math.abs(gap) < 4) {
+        e.back = true;
+        e.m = n.x ? { x: 0, z: -f } : { x: -f, z: 0 };
+      }
+      const v = (e.back ? 4 : 7) * dt;
+      e.from.x = n.x ? e.from.x : cap(e.from.x + e.m.x * v, 13);
+      e.from.z = n.z ? e.from.z : cap(e.from.z + e.m.z * v, 25);
+      const c = { x: e.from.x, y: 2.6 + Math.sin(u * Math.PI) * 0.6, z: e.from.z };
+      e.yw2 = turn(e.yw2, Math.atan2(-t2.x, -t2.z), Math.min(1, dt * 14));
+      pose(c, Math.PI / 2, e.yw2);
+      spd = e.back ? 4 : 7;
+      fire = true;
+      pitch = Math.atan2(Math.abs(dx * n.x + dz * n.z), Math.abs(gap));
+      if (u >= 1) {
+        e.to = c;
+        flip({ x: c.x - n.x * 5.5 + e.m.x * 1.5, z: c.z - n.z * 5.5 + e.m.z * 1.5 }, Math.PI / 2);
+      }
+    } else if (e.st === "climb") {
+      const u = Math.min(1, e.tm / (e.mode === 0 ? 0.9 : 0.6)),
+        th = ss(u) * (e.mode === 0 ? Math.PI : 1.4), c = arc(ss(u), 0);
+      pose(c, th, Math.atan2(-n.x, -n.z));
+      spd = 7;
+      if (u >= 1) {
+        const col = e.col;
+        // 左右（面に沿った方向）の隣の柱を優先
+        const near = map3.cols
+          .filter((q) => q !== col && Math.hypot(q.x - col.x, q.z - col.z) < 15)
+          .sort((a, b) => Math.abs((a.x - col.x) * n.x + (a.z - col.z) * n.z) - Math.abs((b.x - col.x) * n.x + (b.z - col.z) * n.z) || Math.random() - 0.5)[0];
+        e.from = c;
+        if (e.mode === 0) { b3Go(e, "ceil"); e.cback = false; e.cside = 1; }
+        else if (e.mode === 2 && near) {
+          const vx = near.x - col.x, vz = near.z - col.z, d = Math.hypot(vx, vz),
+            m = { x: vx / d, z: vz / d };
+          e.q0 = r.quaternion.clone();
+          e.n = m;
+          e.t = { x: -m.z, z: m.x };
+          e.to = { x: near.x - m.x * 1.75, y: 3.2, z: near.z - m.z * 1.75 };
+          e.pil = { land: { x: near.x - m.x * 4, z: near.z - m.z * 4 } };
+          e.th0 = -1.05;
+          b3Go(e, "leap");
+        } else {
+          // バク転で床へ
+          along = Math.atan2(-n.x, -n.z);
+          e.to = c;
+          e.t = { ...n };
+          flip({ x: c.x - n.x * 3, z: c.z - n.z * 3 }, th);
+        }
+      }
+    } else if (e.st === "ceil") {
+      // 天井を地面にして、プレイヤーの方へ走りながら撃つ
+      const d = Math.hypot(dx, dz) || 1, fx = dx / d, fz = dz / d,
+        a = -n.z * fx + n.x * fz; // 天地が逆なので向きを鏡映しにする
+      // 一度下がり始めたら下がり続ける（前後に小刻みに揺れないように）
+      if (d < 6) e.cback = true;
+      else if (d > 14) e.cback = false; // 離れたら、また近づく
+      const sg = e.cback ? -1 : 1, v = (e.cback ? 4 : 5) * dt;
+      // 柱や壁でふさがれたら、角度を変えて回り込む
+      let moved = false;
+      for (const an of [0, 0.8, -0.8, 1.6, -1.6, 2.4, -2.4, Math.PI]) {
+        const ang = an * (e.cside || 1), cs = Math.cos(ang), sn = Math.sin(ang),
+          mx = (fx * cs - fz * sn) * sg, mz = (fx * sn + fz * cs) * sg;
+        if (!b3Free(e.from, e.from.x + mx * 0.6, e.from.z + mz * 0.6, 1.45)) continue;
+        e.from.x += mx * v;
+        e.from.z += mz * v;
+        if (an) e.cside = (e.cside || 1) * (an < 0 ? -1 : 1); // 同じ側へ回り続ける
+        moved = true;
+        break;
+      }
+      pose(e.from, Math.PI, Math.atan2(-(-2 * a * n.z - fx), -(2 * a * n.x - fz)));
+      spd = moved ? 5 : 0;
+      fire = true;
+      if (e.tm > 4.5) { // ふさがれても降りずに、天井で攻撃を続ける
+        e.to = { ...e.from };
+        e.t = { x: 2 * a * -n.z - fx, z: 2 * a * n.x - fz };
+        const ok = b3Free(e.to, e.to.x + fx * 2, e.to.z + fz * 2, 1.4);
+        flip(ok ? { x: e.to.x + fx * 2, z: e.to.z + fz * 2 } : e.to, Math.PI);
+      }
+    } else if (e.st === "leap") {
+      // 柱を蹴って次の柱へ
+      const u = Math.min(1, e.tm / (e.th0 ? 0.65 : 0.45));
+      pose(arc(u, e.th0 ? 1 : 0.5), lerp(e.th0, 1.05, ss(u)), along);
+      fire = !!e.th0;
+      if (e.q0) {
+        if (u < 0.35) r.quaternion.slerp(e.q0, 1 - u / 0.35);
+        else e.q0 = null;
+      }
+      if (u >= 1) {
+        if (!e.th0) {
+          // 1本目を蹴る：向きを隣の柱へ反転
+          e.n = { x: 0, z: -n.z };
+          e.from = e.to;
+          e.to = e.pil.b;
+          e.th0 = -1.05;
+          b3Go(e, "leap");
+        } else flip(e.pil.land, 1.05);
+      }
+    } else if (e.st === "flip") {
+      // 蹴った勢いで回り続け、逆さまを経て足から着地
+      const u = Math.min(1, e.tm / 0.95);
+      pose(arc(u, 1.4), lerp(e.th0, Math.PI * 2, u), turn(along, face, ss(u)));
+      fire = u > 0.3;
+      if (u >= 1) { b3Go(e, e.ceilDown && Math.random() < 0.6 ? "pose" : "land"); e.ground = e.white ? 12 + Math.random() * 12 : Math.random() < 0.2 ? 0 : 2 + Math.random() * 8; r.rotation.set(0, face, 0); p.y = 0; collide(p); }
+    } else {
+      cro = 0.9;
+      p.y = 0;
+      r.rotation.set(0, face, 0);
+      fire = true;
+      if (e.tm > 0.35) b3Cover(e, pp);
+    }
+  }
+  C.mir = e.st === "cart" ? e.hand : 1; // 銃の持ち替え
+  C.spd = spd;
+  if (e.navy && spd > 0 && ["run", "sally", "strafe", "approach"].includes(e.st)) cro = 1.15; // 深い中腰で滑らかに移動
+  C.run = !e.navy && (e.st === "run" || e.st === "approach");
+  C.aimT = C.run ? 0 : 1;
+  C.pitch = Math.max(-0.5, Math.min(1, pitch));
+  C.cro += (cro - C.cro) * Math.min(1, dt * 10);
+  e.face = face;
+  if (e.aimH) { C.head.quaternion.identity(); e.aimH = false; }
+  animate(C, dt, t);
+  if (e.navy) {
+    const lf = Math.min(1, C.cro / 1.15); // 中腰の度合い
+    C.spine.rotation.x -= 0.5 * lf; // 前傾
+    C.head.rotation.x += 0.42 * lf; // 顔は前を向いたまま
+    // 靴底を床と平行に保つ
+    for (const [th, sh] of [[C.thL, C.shL], [C.thR, C.shR]])
+      sh.children[1].rotation.x = -(th.rotation.x + sh.rotation.x) * lf;
+  }
+  if (e.white && e.st !== "cart" && e.st !== "pose") {
+    const side = C.mir < 0 ? 1 : -1; // 空いている腕
+    let g = C.rifle;
+    if (e.gun2) {
+      g = e.gun2;
+      g.position.copy(C.rifle.position);
+      g.position.x = -C.rifle.position.x || side * 0.2;
+      g.quaternion.copy(C.rifle.quaternion);
+    }
+    g.updateMatrix();
+    ik(side > 0 ? C.R : C.L, side, gR, g);
+  }
+  if (e.gun2) e.gun2.visible = e.st !== "cart" && e.st !== "pose"; // 手を床に着く間は1丁
+  b3Legs(e);
+  const shoot = fire && C.aim > 0.7;
+  if (e.gun2) e.draw = Math.max(0, Math.min(1, e.draw + (fire ? dt : -dt) / 0.18));
+  if (shoot || (e.gun2 && e.draw > 0 && e.st !== "cart" && e.st !== "pose")) b3Aim(e);
+  if (e.gun2) b3Holster(e);
+  if (!["climb", "leap", "ceil"].includes(e.st)) b3Clear(e);
+  b3Solid(e);
+  b3Cloth(e, dt, t);
+  if (shoot && !(e.gun2 && e.draw < 1)) b3Shoot(e, dt);
+}
+{
+  const C = addHitProxy(makeChar(0x0b0d12, 0x0b0d12, 0xcfd6e0, true)),
+    e = { C, hp: 4, dead: 0, cd: 1, burst: 0, face: 0, b3: true, bid: 2, st: "run" };
+  C.cbl = -0.5;
+  e.cloth = [-1, 1].map((k) => b3Chain(C.pelvis, k * 0.12, 0, 0.17, 3, 0.3, 0.22, 0.04, 0x10131a, 0x8c1020, true)); // ロングコートの裾
+  e.cloth.push(b3Chain(C.head, 0, 0.24, 0.18, 4, 0.14, 0.09, 0.09, 0xcfd6e0, null, false)); // 銀髪のポニーテール
+  C.head.add(mk(0.23, 0.04, 0.02, 0xff2030, 0, 0.17, -0.13)); // 赤いバイザー
+  C.rifle.children.forEach((o) => o.isMesh && (o.visible = false));
+  const mz = C.muzzle.position, len = Math.abs(mz.z) + 0.12, sg = Math.sign(mz.z) || -1;
+  C.rifle.add(mk(0.08, 0.1, len, 0x15161a, mz.x, mz.y, mz.z - (sg * len) / 2), mk(0.05, 0.22, 0.07, 0x15161a, mz.x, mz.y - 0.14, mz.z - sg * len * 0.55)); // マシンガン
+  C.root.userData.en = e;
+  hitObjs.push(C.root);
+  enemies.push(e);
+  bossList[2] = e;
+  spawn(e);
+}
+// 3周目の増援：白衣の女戦士（ボスではない。数発で倒れ、数秒後に復活）
+{
+  const C = addHitProxy(makeChar(0xeeeee8, 0xdedfd8, 0xe8c55a, true)),
+    e = { C, hp: 5, dead: 0, cd: 1, burst: 0, face: 0, b3: true, white: true, bid: 2, st: "run" };
+  C.cbl = -0.5;
+  e.cloth = [-1, 1].map((k) => b3Chain(C.pelvis, k * 0.12, 0, 0.17, 3, 0.3, 0.22, 0.04, 0xf2f2ec, 0x7fb8d8, true)); // 白いロングコートの裾
+  C.spine.add(mk(0.46, 0.07, 0.3, 0x7fb8d8, 0, 0.05, 0)); // 水色のベルト
+  C.head.add(mk(0.28, 0.08, 0.28, 0xe8c55a, 0, 0.31, 0), mk(0.28, 0.16, 0.06, 0xe8c55a, 0, 0.21, 0.13)); // 短い金髪
+  // シルバーのハンドガン（ブローニング・ハイパワー風）
+  C.rifle.children.forEach((o) => o.isMesh && (o.visible = false));
+  C.rifle.add(
+    mk(0.055, 0.07, 0.24, 0xd5d8dc, 0, -0.005, 0.02), // スライド
+    mk(0.05, 0.14, 0.07, 0x9a9da2, 0, -0.09, 0.11), // フレームと銃把
+    mk(0.06, 0.1, 0.05, 0x2a2a2e, 0, -0.1, 0.11), // グリップ板
+    mk(0.015, 0.02, 0.03, 0x55585c, 0, 0.045, 0.12), // 撃鉄まわり
+  );
+  C.muzzle.position.set(0, 0, -0.11);
+  C.root.userData.en = e;
+  hitObjs.push(C.root);
+  enemies.push(e);
+  spawn(e);
+}
+// 3周目の増援2人目：紺の女戦士（オリジナル。動きと強さは白衣と同じ）
+{
+  const C = addHitProxy(makeChar(0x1c2c52, 0x262a33, 0x121214, true)),
+    e = { C, hp: 5, dead: 0, cd: 1.6, burst: 0, face: 0, b3: true, white: true, navy: true, bid: 2, st: "run" };
+  C.cbl = -0.5;
+  e.cloth = [-1, 1].map((k) => b3Chain(C.pelvis, k * 0.12, 0, 0.17, 3, 0.3, 0.22, 0.04, 0x1c2c52, null, true)); // 紺のロングコートの裾
+  C.head.add(mk(0.29, 0.25, 0.07, 0x121214, 0, 0.18, 0.135)); // 後頭部の髪
+  for (const k of [-1, 0, 1]) e.cloth.push(b3Chain(C.head, k * 0.095, 0.1, 0.15, 3, 0.085, 0.095, 0.05, 0x121214, null, false)); // なびく毛先
+  C.spine.add(mk(0.44, 0.26, 0.31, 0x59616e, 0, 0.3, 0)); // 灰色の胸当て
+  C.head.add(mk(0.29, 0.09, 0.28, 0x121214, 0, 0.3, 0), mk(0.05, 0.22, 0.24, 0x121214, -0.14, 0.17, 0.02), mk(0.05, 0.22, 0.24, 0x121214, 0.14, 0.17, 0.02)); // 黒いボブ
+  C.rifle.children.forEach((o) => o.isMesh && (o.visible = false));
+  C.rifle.add(mk(0.06, 0.08, 0.24, 0x24262b, 0, -0.005, 0.02), mk(0.055, 0.15, 0.07, 0x24262b, 0, -0.095, 0.11)); // 黒いハンドガン
+  e.gun2 = new THREE.Group();
+  e.gun2.add(mk(0.06, 0.08, 0.24, 0x24262b, 0, -0.005, 0.02), mk(0.055, 0.15, 0.07, 0x24262b, 0, -0.095, 0.11));
+  C.spine.add(e.gun2);
+  e.draw = 0;
+  e.hol = [-1, 1].map((k) => {
+    const th = k > 0 ? C.thR : C.thL, gun = mk(0.06, 0.17, 0.08, 0x101114, k * 0.14, -0.08, 0.02);
+    th.add(mk(0.07, 0.24, 0.13, 0x4a3b2a, k * 0.13, -0.24, 0), gun);
+    gun.userData.side = k;
+    return gun;
+  });
+  C.muzzle.position.set(0, 0, -0.11);
+  C.root.userData.en = e;
+  hitObjs.push(C.root);
+  enemies.push(e);
+  spawn(e);
+}
+
+
+
+// ============================================================
 // 16. 死亡演出・復活
 // ============================================================
 let selfHide = false;
@@ -6147,6 +7045,7 @@ function respawn() {
   P.root.position.set(0, 0, 0);
   pgy = 0;
   P.spd = 0;
+  applyStage(); // ボス戦のマップの開始位置へ戻す
   enemies.forEach(spawn);
   deathMix(false);
   $("res").style.display = "none";
